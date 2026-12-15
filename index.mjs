@@ -93,10 +93,9 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
     auth: {
       provider: PROVIDER,
       methods: [
-        { type: 'api', label: 'API key（仅聚合）', placeholder: '粘贴模型网关 API key' },
-        {
+        ...[false, true].map(register => ({
           type: 'oauth',
-          label: '手机号登录（自动任务）',
+          label: register ? '注册并登录' : '手机号登录（推荐）',
           prompts: [{
             type: 'text', key: 'phone', message: '手机号', placeholder: '手机号',
             validate: value => /^\+?\d{7,15}$/.test(value.trim()) ? undefined : '请输入有效手机号',
@@ -104,20 +103,23 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
           async authorize(inputs, { signal } = {}) {
             const { beginAccountLogin } = await import('./src/plugin-login.mjs');
             const login = await beginAccountLogin({
-              phone: inputs.phone.trim(), signal,
+              phone: inputs.phone.trim(), register, signal,
+              registrationUrl: options.registrationUrl,
               platformUrl: options.platformUrl,
               apiBaseUrl: options.apiBaseUrl,
               portalUrl: options.portalUrl,
+              platformGatewayUrl: options.platformGatewayUrl,
               fetch: request,
             });
             return {
               url: login.url,
-              instructions: '完成图形验证与短信登录。',
+              instructions: register ? '在本地页面完成图形验证与短信注册。' : '在本地页面完成图形验证与短信登录。',
               method: 'auto',
               callback: login.callback,
             };
           },
-        },
+        })),
+        { type: 'api', label: 'API key（仅聚合）', placeholder: '粘贴模型网关 API key' },
       ],
       async loader(getAuth) {
         const auth = await getAuth();

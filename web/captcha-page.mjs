@@ -11,6 +11,9 @@ const phoneLabel = document.querySelector('#phone');
 const setupForm = document.querySelector('#account-setup');
 const agreementsRoot = document.querySelector('#agreements');
 const createKeyButton = document.querySelector('#create-key');
+const pageTitle = document.querySelector('#page-title');
+const registrationLink = document.querySelector('#registration-link');
+const registrationAnchor = document.querySelector('#registration-anchor');
 let config;
 let agreements = [];
 
@@ -86,9 +89,17 @@ try {
   const [settings, state] = await Promise.all([
     fetch('/config').then(readResult),
     fetch('/status').then(readResult),
-    sdk,
   ]);
   config = { ...settings, setupRequired: state.setupRequired };
+  if (config.registrationUrl) {
+    document.title = '注册并登录';
+    pageTitle.textContent = document.title;
+    loginButton.textContent = '注册并登录';
+    registrationAnchor.href = config.registrationUrl;
+    registrationLink.hidden = false;
+    status.textContent = '正在加载注册验证组件';
+  }
+  await sdk;
   if (config.phone) {
     phoneLabel.textContent = config.phone;
     phoneInput.value = config.phone;

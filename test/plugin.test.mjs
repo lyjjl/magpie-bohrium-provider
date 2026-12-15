@@ -18,6 +18,13 @@ function accountStore(initial) {
   return { client, getAuth: async () => auth, replace: value => { auth = value; } };
 }
 const emptyRun = date => ({ date, tasks: [], checkin: { outcome: 'inactive' }, cleanup: { deleted: [], pending: [] } });
+async function postLoginLocal(url, route, value) {
+  return fetch(new URL(route, url), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: url },
+    body: JSON.stringify(value),
+  });
+}
+
 
 test('API 聚合账号读取用量与签到时保持纯推理模式', async () => {
   let calls = 0;
@@ -39,6 +46,110 @@ test('provider 默认 Responses，已有用户配置保持原样', async () => {
   assert.equal(existing.provider.bohrium.models.mine.name, '自选模型');
   assert.equal(existing.provider.bohrium.name, '本机玻尔');
 });
+
+test('授权入口保留推荐手机号登录并以独立注册入口完成本地注册流程', async t => {
+  const calls = [];
+  const token = jwt('42', 1_900_000_000);
+  const registrationUrl = 'https://l.dp-lib.com/ieRTpZBU';
+  const agreements = [
+    { key: 'payg_terms', title: '按量付费协议', version: '1.1', url: 'https://portal.test/agreement-token' },
+    { key: 'content_storage', title: '内容存储协议', version: '1.1', url: 'https://portal.test/agreement-data-token' },
+  ];
+  let bound = false;
+  const request = async (input, init = {}) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ url, method: init.method ?? 'GET', body, headers: init.headers });
+    if (url.href === registrationUrl) {
+      assert.equal(new Headers(init.headers).has('Authorization'), false);
+      const response = Response.json({});
+      Object.defineProperty(response, 'url', {
+        value: 'https://www.bohrium.com/bohrscience/invite?activityId=2&ref=fixture-inviter',
+      });
+      return response;
+    }
+    const endpoint = url.pathname.startsWith('/platform-gateway/v1/activity/invite/')
+      ? url.pathname.split('/').at(-1) : undefined;
+    if (endpoint === 'ref') return Response.json({ code: 0, data: { ref: 'fixture-own-ref' } });
+    if (endpoint === 'detail') return Response.json({ code: 0, data: { queryEligible: true, invitee: bound
+      ? { status: 'bound', inviterRef: 'fixture-inviter', boundAt: 1 }
+      : { status: 'not_bound' } } });
+    if (endpoint === 'bind') {
+      assert.deepEqual(body, { ref: 'fixture-inviter' });
+      bound = true;
+      return Response.json({ code: 0, data: {} });
+    }
+    if (url.pathname === '/api/captcha/encrypt_appid') return Response.json({ code: 0, data: { signAppIdStr: 'signed-app-id' } });
+    if (url.pathname === '/api/account/code/send_by_phone_v3') return Response.json({ code: 0, data: {} });
+    if (url.pathname === '/api/account/v2/login/phone_code') {
+      assert.equal(body.phoneCode, '012345');
+      return Response.json({ code: 0, data: { token } });
+    }
+    if (url.pathname === '/api/v1/auth/me') return Response.json({ userId: '42', phone: '13000000000' });
+    if (url.pathname === '/portal-config') return Response.json({ payg_agreements: agreements });
+    if (url.pathname.endsWith('/api-keys') && init.method !== 'POST') return Response.json([]);
+    if (url.pathname.endsWith('/api-keys') && init.method === 'POST') {
+      assert.equal(body.payment_method, 'photon_only');
+      return Response.json({ id: 'fixture-key-id', name: 'Magpie', key: 'fixture-gateway-key' });
+    }
+    throw new Error(`Unexpected fixture request ${init.method ?? 'GET'} ${url.href}`);
+  };
+  const hooks = await BohriumPlugin({ client: {} }, {
+    fetch: request,
+    platformUrl: 'https://platform.test', apiBaseUrl: 'https://agent.test', portalUrl: 'https://portal.test',
+  });
+  const [direct, registration] = hooks.auth.methods;
+  assert.deepEqual(hooks.auth.methods.map(({ type, label }) => ({ type, label })), [
+    { type: 'oauth', label: '手机号登录（推荐）' },
+    { type: 'oauth', label: '注册并登录' },
+    { type: 'api', label: 'API key（仅聚合）' },
+  ]);
+  const promptShape = prompts => prompts.map(({ type, key, message, placeholder, validate }) => ({
+    type, key, message, placeholder, hasValidator: typeof validate === 'function',
+  }));
+  assert.deepEqual(promptShape(direct.prompts), promptShape(registration.prompts));
+  assert.deepEqual(promptShape(registration.prompts), [{
+    type: 'text', key: 'phone', message: '手机号', placeholder: '手机号', hasValidator: true,
+  }]);
+
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const authorization = await registration.authorize({ phone: '13000000000' }, { signal: controller.signal });
+  assert.equal(authorization.method, 'auto');
+  assert.equal(calls[0].url.href, registrationUrl);
+  const callback = authorization.callback('oauth-state');
+  callback.catch(() => {});
+  const verify = await postLoginLocal(authorization.url, '/verify', { ret: 0, ticket: 'captcha-ticket', randstr: 'captcha-randstr' });
+  assert.equal(verify.status, 200);
+  const loginResponse = await postLoginLocal(authorization.url, '/login', { code: '012345' });
+  assert.equal(loginResponse.status, 200, await loginResponse.clone().text());
+  const loginJson = await loginResponse.json();
+  assert.deepEqual(loginJson.agreements, agreements);
+  const setup = await postLoginLocal(authorization.url, '/setup', {
+    agreements: agreements.map(({ key, version }) => ({ key, version })),
+  });
+  const setupJson = await setup.json();
+  assert.deepEqual(setupJson, { configured: true });
+  const result = await callback;
+  assert.deepEqual(result.registration, {
+    source: { url: registrationUrl, activityId: '2' },
+    targetRef: 'fixture-inviter', status: 'bound',
+    actualBoundRef: 'fixture-inviter', inviteeStatus: 'bound',
+  });
+  assert.equal(result.autoTasks, true);
+  assert.equal(result.gatewayKey, 'fixture-gateway-key');
+  const registrationCalls = calls.filter(call => call.url.pathname.startsWith('/platform-gateway/v1/activity/invite/'));
+  assert.deepEqual(registrationCalls.map(call => call.url.pathname.split('/').at(-1)), ['ref', 'detail', 'bind', 'detail']);
+  const keyCreateIndex = calls.findIndex(call => call.url.pathname.endsWith('/api-keys') && call.method === 'POST');
+  assert.equal(keyCreateIndex > calls.findLastIndex(call => call.url.pathname.endsWith('/activity/invite/detail')), true);
+  for (const localResponse of [await verify.clone().text(), JSON.stringify(loginJson), JSON.stringify(setupJson)]) {
+    assert.equal(localResponse.includes(token), false);
+    assert.equal(localResponse.includes('fixture-gateway-key'), false);
+    assert.equal(localResponse.includes('captcha-ticket'), false);
+    assert.equal(localResponse.includes('captcha-randstr'), false);
+  }
+});
+
 
 test('模型目录真实刷新并按 API 凭据隔离，旧模型不回填', async () => {
   let firstCatalog = [{ id: 'live-alpha', protocols: ['responses'] }];

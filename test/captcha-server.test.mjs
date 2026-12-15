@@ -74,6 +74,37 @@ test('登录拒绝保留手动重提入口，格式异常和跨站请求保持�
   assert.equal(logins, 2);
 });
 
+test('配置仅向本地页面交付公开注册链接并保持账户凭据在服务端', async t => {
+  const registrationUrl = 'https://www.bohrium.com/bohrscience/invite?activityId=2&ref=invite-ref';
+  const session = {
+    token: 'private-token',
+    gatewayKey: 'private-gateway-key',
+    user: { userId: '42' },
+  };
+  const server = await startCaptchaServer({
+    phone: '13000000000',
+    registrationUrl,
+    completeLogin: async () => session,
+    client: {
+      getCaptchaConfig: async () => ({ captchaAppId: 194611140, signAppIdStr: 'signed-app-id' }),
+      sendCode: async () => {},
+    },
+  });
+  t.after(() => server.close());
+
+  const config = await (await fetch(`${server.url}/config`)).json();
+  assert.equal(config.registrationUrl, registrationUrl);
+  assert.equal(JSON.stringify(config).includes('private-token'), false);
+  assert.equal(JSON.stringify(config).includes('private-gateway-key'), false);
+
+  const login = await (await submitCode(server, '012345')).json();
+  assert.deepEqual(login, { authenticated: true, user: session.user });
+  const status = await (await fetch(`${server.url}/status`)).json();
+  assert.deepEqual(status, { codeSent: false, authenticated: true });
+  assert.equal(JSON.stringify(status).includes(registrationUrl), false);
+  await server.authenticated;
+});
+
 test('官方回调把票据交给发码协议，重复回调共用一次发码', async t => {
   let sends = 0;
   const server = await bridge(t, async (phone, value) => {

@@ -10,6 +10,7 @@ export async function startCaptchaServer({
   phone,
   completeLogin = code => login(phone, code),
   requireSetup = false,
+  registrationUrl,
   getAgreements = async () => [],
   completeSetup = session => session,
   signal,
@@ -94,7 +95,11 @@ export async function startCaptchaServer({
       return;
     }
     if (req.method === 'GET' && req.url === '/config') {
-      json(res, 200, { ...await client.getCaptchaConfig(), phone });
+      json(res, 200, {
+        ...await client.getCaptchaConfig(),
+        phone,
+        ...(registrationUrl === undefined ? {} : { registrationUrl }),
+      });
       return;
     }
     if (req.method === 'GET' && req.url === '/status') {

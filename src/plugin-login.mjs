@@ -1,6 +1,7 @@
 import { BohriumClient } from './auth.mjs';
 import { startCaptchaServer } from './captcha-server.mjs';
 import { BohriumGateway, PORTAL_URL } from './gateway.mjs';
+import { resolveRegistrationLink, ensureRegistrationInvitation } from './registration.mjs';
 
 function tokenClaims(token) {
   try {
@@ -11,7 +12,7 @@ function tokenClaims(token) {
   }
 }
 
-function oauthSuccess(session, phone, key) {
+function oauthSuccess(session, phone, key, registration) {
   const claims = tokenClaims(session.token);
   const uid = session.user?.userId ?? session.user?.uid ?? session.user?.id ??
     claims.identity?.userId ?? claims.userId ?? claims.sub;
@@ -27,16 +28,20 @@ function oauthSuccess(session, phone, key) {
     gatewayKey: key.key,
     gatewayKeyId: key.id,
     autoTasks: true,
+    ...(registration ? { registration } : {}),
   };
 }
 
 /** Start isolated browser-based phone login and return its local URL and OAuth callback. */
 export async function beginAccountLogin({
   phone,
+  register = false,
+  registrationUrl,
   signal,
   platformUrl,
   apiBaseUrl,
   portalUrl,
+  platformGatewayUrl,
   fetch = globalThis.fetch,
 } = {}) {
   if (signal?.aborted) throw signal.reason ?? new Error('Login cancelled');
@@ -53,10 +58,16 @@ export async function beginAccountLogin({
   });
 
   let server;
+  let invitation;
+  let invitationResult;
   try {
+    const registration = register
+      ? await resolveRegistrationLink({ url: registrationUrl, fetch, signal: controller.signal })
+      : undefined;
     server = await startCaptchaServer({
       client,
       phone,
+      registrationUrl: registration?.url,
       requireSetup: true,
       signal: controller.signal,
       completeLogin: async (code, context) => {
@@ -64,6 +75,17 @@ export async function beginAccountLogin({
         return client.loginWithCode(context.phone, code);
       },
       getAgreements: async session => {
+        if (registration) {
+          invitation ??= ensureRegistrationInvitation({
+            client, session, registration, platformGatewayUrl,
+          }).then(result => {
+            invitationResult = result;
+          }).catch(error => {
+            invitation = undefined;
+            throw error;
+          });
+          await invitation;
+        }
         const portalBase = portalUrl ?? PORTAL_URL;
         const current = (await gatewayFor(session).config({ signal: controller.signal })).payg_agreements;
         return current.map(agreement => ({
@@ -82,7 +104,7 @@ export async function beginAccountLogin({
       formatError: (error, route) => route === '/verify'
         ? error.message
         : route === '/login'
-          ? '短信登录未完成，请检查验证码后重试'
+          ? register ? '注册并登录尚待完成，请重试' : '短信登录未完成，请检查验证码后重试'
           : '网关密钥设置未完成，请重试',
     });
   } catch (error) {
@@ -99,7 +121,7 @@ export async function beginAccountLogin({
       if (callbackSignal?.aborted) abortCallback();
       else callbackSignal?.addEventListener('abort', abortCallback, { once: true });
       callbackPromise = server.authenticated.then(({ session, key }) => {
-      return oauthSuccess(session, accountPhone ?? session.user?.phone, key);
+        return oauthSuccess(session, accountPhone ?? session.user?.phone, key, invitationResult);
       }).finally(async () => {
         callbackSignal?.removeEventListener('abort', abortCallback);
         signal?.removeEventListener('abort', abortFromCaller);
