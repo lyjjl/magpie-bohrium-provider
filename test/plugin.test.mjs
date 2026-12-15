@@ -17,7 +17,10 @@ function accountStore(initial) {
   };
   return { client, getAuth: async () => auth, replace: value => { auth = value; } };
 }
-const emptyRun = date => ({ date, tasks: [], checkin: { outcome: 'inactive' }, cleanup: { deleted: [], pending: [] } });
+const emptyRun = date => ({
+  date, tasks: [], checkin: { outcome: 'inactive' }, cleanup: { deleted: [], pending: [] },
+  newcomer: { state: 'inactive', tasks: [], stages: [], cleanup: { deleted: [], pending: [] } },
+});
 async function postLoginLocal(url, route, value) {
   return fetch(new URL(route, url), {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: url },
@@ -195,6 +198,128 @@ test('同账号并发任务合并且当日完成结果持久化', async () => {
   assert.deepEqual((await store.getAuth()).lastAutomation.cleanup.pending, []);
 });
 
+test('当日旧记录补查新手任务，保存结果后复用账号记录', async () => {
+  const previous = emptyRun('2026-12-15');
+  delete previous.newcomer;
+  const store = accountStore({
+    type: 'oauth', uid: 'a', access: 'token', autoTasks: true,
+    lastAutomation: { ...previous, checkedOn: '2026-12-15' },
+  });
+  let runs = 0;
+  const automate = _internal.createDailyAutomation(store.client, async () => {
+    runs++;
+    return emptyRun('2026-12-15');
+  }, () => Date.UTC(2026, 11, 15));
+  await automate(store.getAuth);
+  await automate(store.getAuth);
+  assert.equal(runs, 1);
+  assert.equal((await store.getAuth()).lastAutomation.newcomer.state, 'inactive');
+});
+
+test('新手任务和清理各自完成后才复用当日缓存', async () => {
+  const store = accountStore({ type: 'oauth', uid: 'a', access: 'token', autoTasks: true });
+  let runs = 0;
+  const automate = _internal.createDailyAutomation(store.client, async () => {
+    runs++;
+    return {
+      ...emptyRun('2026-12-15'),
+      newcomer: {
+        state: runs === 1 ? 'active' : 'completed',
+        tasks: [{ key: 'ai_tutor_asking', state: runs === 1 ? 'pending' : 'completed' }],
+        stages: [],
+        cleanup: { deleted: [], pending: runs === 2 ? [{ kind: 'session', id: 'owned-newcomer-session' }] : [] },
+      },
+    };
+  }, () => Date.UTC(2026, 11, 15));
+  await automate(store.getAuth);
+  await automate(store.getAuth);
+  await automate(store.getAuth);
+  await automate(store.getAuth);
+  assert.equal(runs, 3);
+  assert.equal((await store.getAuth()).lastAutomation.newcomer.state, 'completed');
+  assert.deepEqual((await store.getAuth()).lastAutomation.newcomer.cleanup.pending, []);
+});
+
+test('账号用量分别展示每日五项和新手七项，API 聚合保持零次自动任务请求', async () => {
+  const payload = Buffer.from(JSON.stringify({ userId: '42', orgId: 0, exp: 4_102_444_800 })).toString('base64url');
+  const store = accountStore({ type: 'oauth', uid: '42', accountId: '13000000000', access: `header.${payload}.signature`, gatewayKey: 'gateway-key', autoTasks: true });
+  const requests = [];
+  const hooks = await BohriumPlugin({ client: store.client }, {
+    fetch: async (input, init = {}) => {
+      const url = new URL(input);
+      requests.push({ path: url.pathname, method: init.method ?? 'GET' });
+      if (url.pathname.endsWith('/novice_task/list')) {
+        assert.equal(new Headers(init.headers).get('X-Bohrium-Platform'), 'web');
+        return Response.json({
+          code: 0,
+          data: {
+            createTimeStamp: 2_100_000_000, taskDays: 7, isShowNoviceTask: true, isAllTaskDone: true,
+            stageStatus: [{ done: 1 }, { done: 2 }, { done: 4 }],
+            tasks: [
+              'ai_tutor_asking', 'gpt_pro_asking_v2', 'follow_up_guide', 'save_to_note',
+              'open_paper_detail', 'collect_paper', 'share_conversation',
+            ].map(taskKey => ({ taskKey, taskNameZh: taskKey, taskStatus: 3, rewardPhoton: 0 })),
+          },
+        });
+      }
+      if (url.pathname.endsWith('/daily-task/list')) return Response.json({
+        code: 0,
+        data: {
+          taskDate: '2026-12-15',
+          list: [
+            'bohrium_science_space_web', 'bohrium_science_space_client', 'bohrium_literature_reading',
+            'bohrium_academic_writing', 'bohrium_science_space_app',
+          ].map(taskKey => ({ taskKey, status: 1 })),
+        },
+      });
+      if (url.pathname === '/portal-api/overview') return Response.json({ balances: { photon: 12997, balance_cny: 0 } });
+      throw new Error(`Unexpected automation request ${url.pathname}`);
+    },
+  });
+  const usage = await hooks.auth.usage(store.getAuth);
+  assert.equal(usage.windows.find(item => item.name === '自动任务').display, '5/5 已完成');
+  assert.equal(usage.windows.find(item => item.name === '新手任务').display, '7/7 已完成');
+  assert.equal((await store.getAuth()).lastAutomation.newcomer.state, 'completed');
+  await hooks.auth.usage(store.getAuth);
+  assert.equal(requests.filter(item => item.path.endsWith('/novice_task/list')).length, 1);
+  assert.equal(requests.filter(item => item.path.endsWith('/daily-task/list')).length, 1);
+  const beforeApiUsage = requests.length;
+  assert.deepEqual(await hooks.auth.usage(async () => ({ type: 'api', key: 'aggregate' })), { plan: 'API 聚合', windows: [] });
+  assert.equal(requests.length, beforeApiUsage);
+  assert.equal(requests.some(item => item.path.includes('/chat_agent') || item.path.endsWith('/novice_task/done')), false);
+
+  const stored = await store.getAuth();
+  store.replace({
+    ...stored,
+    autoTasks: false,
+    lastAutomation: {
+      ...stored.lastAutomation,
+      newcomer: {
+        ...stored.lastAutomation.newcomer,
+        state: 'failed',
+        tasks: stored.lastAutomation.newcomer.tasks.map((task, index) =>
+          index === 0 ? { ...task, state: 'failed', status: 0, message: '研究问答等待重试' } : task),
+      },
+    },
+  });
+  const partial = await hooks.auth.usage(store.getAuth);
+  assert.equal(partial.windows.find(item => item.name === '新手任务').display, '6/7 已完成');
+  const partialAuth = await store.getAuth();
+  store.replace({
+    ...partialAuth,
+    lastAutomation: {
+      ...partialAuth.lastAutomation,
+      newcomer: {
+        ...partialAuth.lastAutomation.newcomer,
+        message: '站点验证待完成',
+        tasks: partialAuth.lastAutomation.newcomer.tasks.map(task => ({ ...task, state: 'pending', status: 0 })),
+      },
+    },
+  });
+  const verification = await hooks.auth.usage(store.getAuth);
+  assert.equal(verification.windows.find(item => item.name === '新手任务').display, '0/7 已完成，站点验证待完成');
+});
+
 test('北京时间跨日后重新执行任务，保留网关密钥', async () => {
   let now = Date.UTC(2026, 11, 15, 15, 59);
   let runs = 0;
@@ -295,9 +420,8 @@ test('当日仍有任务会话待清理时继续执行，清理完成后复用�
   const automate = _internal.createDailyAutomation(store.client, async () => {
     runs++;
     return {
-      date: '2026-12-15',
+      ...emptyRun('2026-12-15'),
       tasks: [{ key: 'client', state: 'completed' }],
-      checkin: { outcome: 'inactive' },
       cleanup: runs === 1 ? { deleted: [], pending: ['owned-session'] } : { deleted: ['owned-session'], pending: [] },
     };
   }, () => Date.UTC(2026, 11, 15));
@@ -315,10 +439,8 @@ test('已领取但尚待确认的任务在当日继续复查，完成后停止�
   const automate = _internal.createDailyAutomation(store.client, async () => {
     runs++;
     return {
-      date: '2026-12-15',
+      ...emptyRun('2026-12-15'),
       tasks: [{ key: 'client', state: runs === 1 ? 'claimed' : 'completed', retryable: runs === 1 }],
-      checkin: { outcome: 'inactive' },
-      cleanup: { deleted: [], pending: [] },
     };
   }, () => Date.UTC(2026, 11, 15));
   await automate(store.getAuth);

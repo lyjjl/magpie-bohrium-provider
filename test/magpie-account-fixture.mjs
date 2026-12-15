@@ -24,7 +24,7 @@ async function requestBody(req) {
   return text ? JSON.parse(text) : undefined;
 }
 
-export async function startMagpieAccountFixture() {
+export async function startMagpieAccountFixture({ newcomer = false } = {}) {
   const modelFixture = await startMagpieFixture();
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -91,6 +91,24 @@ export async function startMagpieAccountFixture() {
       reply(200, { balances: { photon: 1000, balance_cny: 0 }, user_id: 42, org_id: 0, payg_enabled: true, plans: [] });
       return;
     }
+    if (req.method === 'GET' && path === '/platform-gateway/v1/novice_task/list') {
+      const visible = newcomer && req.headers['x-bohrium-platform'] === 'web';
+      reply(200, {
+        code: 0,
+        data: {
+          createTimeStamp: visible ? Math.floor(Date.now() / 1000) : 0,
+          taskDays: 7,
+          isShowNoviceTask: visible,
+          isAllTaskDone: visible,
+          stageStatus: visible ? [{ done: 1 }, { done: 2 }, { done: 4 }] : [],
+          tasks: visible ? [
+            'ai_tutor_asking', 'gpt_pro_asking_v2', 'follow_up_guide', 'save_to_note',
+            'open_paper_detail', 'collect_paper', 'share_conversation',
+          ].map(taskKey => ({ taskKey, taskNameZh: taskKey, taskStatus: 3, rewardPhoton: 0 })) : [],
+        },
+      });
+      return;
+    }
     if (req.method === 'POST' && path === '/platform-gateway/v1/daily-task/list') {
       reply(200, {
         code: 0,
@@ -132,6 +150,7 @@ export async function startMagpieAccountFixture() {
       platformUrl: baseUrl,
       apiBaseUrl: baseUrl,
       platformGatewayUrl: baseUrl,
+      webUrl: baseUrl,
       cloudBrainUrl: baseUrl,
       communityUrl: baseUrl,
     },

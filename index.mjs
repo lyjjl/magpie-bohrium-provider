@@ -22,7 +22,10 @@ function createDailyAutomation(client, execute, now = Date.now) {
       if (current?.type !== 'oauth' || identity(current) !== account || (current.autoTasks === false && !force)) return;
       const today = beijingDate(now());
       const previous = current.lastAutomation;
-      if (!force && previous?.checkedOn === today && !previous.cleanup?.pending?.length &&
+      const newcomer = previous?.newcomer;
+      const newcomerSettled = newcomer && ['inactive', 'expired', 'completed'].includes(newcomer.state) &&
+        !newcomer.cleanup?.pending?.length;
+      if (!force && previous?.checkedOn === today && newcomerSettled && !previous.cleanup?.pending?.length &&
           !previous.tasks?.some(task => task.retryable || (task.state !== 'completed' && !task.eligibility)) && previous.checkin?.outcome !== 'failed') return previous;
       const result = await execute(current, { signal });
       return client.auth.lock({ path: { id: PROVIDER } }, async stored => {
@@ -66,7 +69,14 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
   const request = options.fetch ?? globalThis.fetch;
   const runTasks = createDailyAutomation(client, async (auth, { signal }) => {
     const { BohriumTasks } = await import('./src/tasks.mjs');
-    return new BohriumTasks({
+    const { BohriumNewcomerTasks } = await import('./src/newcomer.mjs');
+    const newcomer = await new BohriumNewcomerTasks({
+      token: auth.access,
+      fetch: request,
+      webUrl: options.webUrl,
+      platformGatewayUrl: options.platformGatewayUrl,
+    }).run({ signal, pendingCleanup: auth.lastAutomation?.newcomer?.cleanup?.pending ?? [] });
+    const daily = await new BohriumTasks({
       token: auth.access,
       fetch: request,
       platformGatewayUrl: options.platformGatewayUrl,
@@ -74,6 +84,7 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
       apiBaseUrl: options.apiBaseUrl,
       communityUrl: options.communityUrl,
     }).run({ signal, pendingSessions: auth.lastAutomation?.cleanup?.pending ?? [] });
+    return { ...daily, newcomer };
   });
 
   const log = error => client.app?.log?.({ body: {
@@ -186,6 +197,14 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
             display: automationError ?? `${completed}/${tasks.length} 已完成${automation.cleanup?.pending?.length ? '，会话清理待重试' : ''}`,
           });
         }
+        const newcomer = automation?.newcomer;
+        if (newcomer?.tasks?.length || newcomer?.state === 'failed') {
+          const completed = newcomer.tasks.filter(task => task.state === 'completed').length;
+          windows.push({
+            name: '新手任务', aside: true,
+            display: `${completed}/${newcomer.tasks.length} 已完成${newcomer.state === 'failed' && newcomer.message ? `，${newcomer.message}` : ''}${newcomer.state === 'expired' ? '，活动已结束' : ''}${newcomer.cleanup?.pending?.length ? '，任务清理待重试' : ''}`,
+          });
+        }
         return {
           plan: '账号登录', user: auth.accountId, windows,
           actions: magpie?.cardActions ? [
@@ -205,8 +224,11 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
         if (id === 'run-tasks') {
           const result = await runTasks(getAuth, { force: true, signal });
           const completed = result.tasks.filter(task => task.state === 'completed' || task.state === 1).length;
-          const pending = result.cleanup?.pending?.length ?? 0;
-          return { message: `${completed}/${result.tasks.length} 项任务已完成${pending ? `，${pending} 个会话等待清理` : '，任务会话已清理'}` };
+          const newcomer = result.newcomer;
+          const newcomerCompleted = newcomer.tasks.filter(task => task.state === 'completed').length;
+          const newcomerProgress = newcomer.tasks.length ? `，新手任务 ${newcomerCompleted}/${newcomer.tasks.length}` : '';
+          const pending = (result.cleanup?.pending?.length ?? 0) + (newcomer.cleanup?.pending?.length ?? 0);
+          return { message: `${completed}/${result.tasks.length} 项每日任务已完成${newcomerProgress}${pending ? `，${pending} 项清理待重试` : '，任务清理已完成'}` };
         }
       },
     },
