@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>玻尔登录验证</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 24px; }
+    h1 { font-size: 1.5rem; }
+    button { font: inherit; padding: 10px 14px; min-height: 44px; cursor: pointer; }
+    button:disabled { cursor: default; }
+    input { font: inherit; font-size: 1rem; padding: 10px; min-width: 0; }
+    label { display: grid; gap: 8px; }
+    #phone-form:not([hidden]), #sms-login:not([hidden]) { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+    #account-setup:not([hidden]) { display: grid; gap: 16px; margin-top: 24px; }
+    #agreements { display: grid; gap: 12px; }
+    .agreement { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px; }
+    .agreement label { display: flex; align-items: start; gap: 10px; }
+    .agreement input { margin-top: 5px; }
+    #status { overflow-wrap: anywhere; }
+    @media (max-width: 480px) { body { margin: 16px; } button { width: 100%; } }
+  </style>
+  <script type="module" src="/captcha-page.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>玻尔登录验证</h1>
+    <p id="account">账号：<span id="phone"></span></p>
+    <form id="phone-form" hidden>
+      <label for="phone-input">手机号
+        <input id="phone-input" name="phone" type="tel" autocomplete="tel" required>
+      </label>
+      <button type="submit">继续</button>
+    </form>
+    <form id="verification">
+      <button type="submit" id="start" disabled>开始验证并发送短信</button>
+    </form>
+    <form id="sms-login">
+      <label for="code">短信验证码
+        <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required>
+      </label>
+      <button id="login" type="submit">登录</button>
+    </form>
+    <form id="account-setup" hidden>
+      <h2>按量付费协议</h2>
+      <div id="agreements"></div>
+      <button id="create-key" type="submit" disabled>同意并创建密钥（仅光子）</button>
+    </form>
+    <p id="status" role="status" aria-live="polite">正在加载验证组件</p>
+  </main>
+</body>
+</html>

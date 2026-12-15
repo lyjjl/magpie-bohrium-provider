@@ -1,0 +1,35 @@
+{
+  "name": "opencode-bohrium-auth",
+  "version": "0.1.0",
+  "description": "玻尔模型网关与账号自动任务的 Magpie provider",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lyjjl/opencode-bohrium-auth.git"
+  },
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./server": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "src/",
+    "web/",
+    "README.md",
+    "docs/Magpie插件.md",
+    "docs/自动任务协议.md",
+    "docs/Web任务协议.md",
+    "docs/App任务协议.md",
+    "docs/模型网关协议.md",
+    "docs/对话协议.md"
+  ],
+  "scripts": {
+    "check": "for file in index.mjs src/*.mjs web/*.mjs; do node --check \"$file\" || exit; done",
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": ["opencode", "opencode-plugin", "magpie", "magpie-plugin", "bohrium", "auth"],
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22" },
+  "magpie": { "name": "玻尔科学空间", "maxConcurrency": 4 }
+}
