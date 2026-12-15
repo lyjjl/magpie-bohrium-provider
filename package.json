@@ -1,10 +1,10 @@
 {
-  "name": "opencode-bohrium-auth",
+  "name": "magpie-bohrium-provider",
   "version": "0.1.0",
   "description": "玻尔模型网关与账号自动任务的 Magpie provider",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lyjjl/opencode-bohrium-auth.git"
+    "url": "git+https://github.com/lyjjl/magpie-bohrium-provider.git"
   },
   "type": "module",
   "main": "./index.mjs",

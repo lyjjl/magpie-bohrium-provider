@@ -9,7 +9,7 @@ API key 用于模型聚合；手机号登录同时提供任务自动化。
 从 GitHub 安装：
 
 ```sh
-magpie plugin add github:lyjjl/opencode-bohrium-auth
+magpie plugin add github:lyjjl/magpie-bohrium-provider
 ```
 
 插件使用纯 MJS，Magpie 直接加载源码。本地开发可在插件目录运行 `magpie plugin add .`。
