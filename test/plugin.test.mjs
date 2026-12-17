@@ -43,7 +43,7 @@ test('provider 默认 Responses，已有用户配置保持原样', async () => {
   const config = {};
   await hooks.config(config);
   assert.equal(config.provider.bohrium.npm, '@ai-sdk/openai');
-  assert.equal(config.provider.bohrium.api, 'https://open.bohrium.com/openapi/model-gateway/v1');
+  assert.equal(config.provider.bohrium.api, 'https://www.bohrium.com/bohrapi/v1/sigma-search/api/v1/scix/llm');
   const existing = { provider: { bohrium: { name: '本机玻尔', models: { mine: { name: '自选模型' } } } } };
   await hooks.config(existing);
   assert.equal(existing.provider.bohrium.models.mine.name, '自选模型');
@@ -54,10 +54,6 @@ test('授权入口保留推荐手机号登录并以独立注册入口完成本�
   const calls = [];
   const token = jwt('42', 1_900_000_000);
   const registrationUrl = 'https://l.dp-lib.com/ieRTpZBU';
-  const agreements = [
-    { key: 'payg_terms', title: '按量付费协议', version: '1.1', url: 'https://portal.test/agreement-token' },
-    { key: 'content_storage', title: '内容存储协议', version: '1.1', url: 'https://portal.test/agreement-data-token' },
-  ];
   let bound = false;
   const request = async (input, init = {}) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -89,12 +85,6 @@ test('授权入口保留推荐手机号登录并以独立注册入口完成本�
       return Response.json({ code: 0, data: { token } });
     }
     if (url.pathname === '/api/v1/auth/me') return Response.json({ userId: '42', phone: '13000000000' });
-    if (url.pathname === '/portal-config') return Response.json({ payg_agreements: agreements });
-    if (url.pathname.endsWith('/api-keys') && init.method !== 'POST') return Response.json([]);
-    if (url.pathname.endsWith('/api-keys') && init.method === 'POST') {
-      assert.equal(body.payment_method, 'photon_only');
-      return Response.json({ id: 'fixture-key-id', name: 'Magpie', key: 'fixture-gateway-key' });
-    }
     throw new Error(`Unexpected fixture request ${init.method ?? 'GET'} ${url.href}`);
   };
   const hooks = await BohriumPlugin({ client: {} }, {
@@ -127,12 +117,6 @@ test('授权入口保留推荐手机号登录并以独立注册入口完成本�
   const loginResponse = await postLoginLocal(authorization.url, '/login', { code: '012345' });
   assert.equal(loginResponse.status, 200, await loginResponse.clone().text());
   const loginJson = await loginResponse.json();
-  assert.deepEqual(loginJson.agreements, agreements);
-  const setup = await postLoginLocal(authorization.url, '/setup', {
-    agreements: agreements.map(({ key, version }) => ({ key, version })),
-  });
-  const setupJson = await setup.json();
-  assert.deepEqual(setupJson, { configured: true });
   const result = await callback;
   assert.deepEqual(result.registration, {
     source: { url: registrationUrl, activityId: '2' },
@@ -140,19 +124,77 @@ test('授权入口保留推荐手机号登录并以独立注册入口完成本�
     actualBoundRef: 'fixture-inviter', inviteeStatus: 'bound',
   });
   assert.equal(result.autoTasks, true);
-  assert.equal(result.gatewayKey, 'fixture-gateway-key');
+  assert.equal(result.access, token);
+  assert.equal(result.gatewayKey, undefined);
   const registrationCalls = calls.filter(call => call.url.pathname.startsWith('/platform-gateway/v1/activity/invite/'));
   assert.deepEqual(registrationCalls.map(call => call.url.pathname.split('/').at(-1)), ['ref', 'detail', 'bind', 'detail']);
-  const keyCreateIndex = calls.findIndex(call => call.url.pathname.endsWith('/api-keys') && call.method === 'POST');
-  assert.equal(keyCreateIndex > calls.findLastIndex(call => call.url.pathname.endsWith('/activity/invite/detail')), true);
-  for (const localResponse of [await verify.clone().text(), JSON.stringify(loginJson), JSON.stringify(setupJson)]) {
+  for (const localResponse of [await verify.clone().text(), JSON.stringify(loginJson)]) {
     assert.equal(localResponse.includes(token), false);
-    assert.equal(localResponse.includes('fixture-gateway-key'), false);
     assert.equal(localResponse.includes('captcha-ticket'), false);
     assert.equal(localResponse.includes('captcha-randstr'), false);
   }
 });
 
+
+test('旧账号用当前 JWT 读取 Sigma 可见目录，按模型协议转发并隔离每次调用', async () => {
+  const auth = { type: 'oauth', uid: '42', access: 'jwt', gatewayKey: 'obsolete', autoTasks: false };
+  const base = 'https://www.bohrium.com/bohrapi/v1/sigma-search/api/v1/scix/llm';
+  const calls = [];
+  const hooks = await BohriumPlugin({}, { fetch: async (input, init) => {
+    const req = new Request(input, init);
+    assert.equal(req.headers.get('authorization'), `Bearer ${auth.access}`);
+    assert.equal(new URL(req.url).search, '?tag=shrimp-brain-v2');
+    if (req.method === 'GET') {
+      assert.equal(req.url, `${base}/models?tag=shrimp-brain-v2`);
+      return Response.json({ data: [
+        { id: 'hidden', presentation: { visible: false } },
+        { id: 'other', api: 'embedding', presentation: { visible: true } },
+        { id: 'live', api: 'chat_completions', presentation: { visible: true }, context_window: 10000,
+          max_output_tokens: 800, input: ['text', 'image'], reasoning_effort: 'high', reasoning_efforts: ['low', 'high'] },
+        { id: 'native', api: 'responses', presentation: { visible: true } },
+      ] });
+    }
+    const context = JSON.parse(Buffer.from(req.headers.get('x-scix-execution'), 'base64url'));
+    calls.push({ url: req.url, body: await req.json(), context });
+    return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  } });
+  const models = await hooks.provider.models({}, { auth });
+  assert.deepEqual(Object.keys(models), ['live', 'native']);
+  assert.equal(models.live.api.npm, '@ai-sdk/openai-compatible');
+  assert.equal(models.native.api.npm, '@ai-sdk/openai');
+  assert.deepEqual(models.live.limit, { context: 10000, output: 800 });
+  assert.equal(models.live.capabilities.input.image, true);
+  assert.deepEqual(Object.keys(models.live.variants), ['low', 'high']);
+  const loader = await hooks.auth.loader(async () => auth);
+  assert.equal(loader.baseURL, base);
+  auth.access = 'renewed';
+  const chat = { model: 'live', messages: [{ role: 'user', content: '问题' }], stream: true };
+  const res = await loader.fetch(`${base}/chat/completions`, { method: 'POST', body: JSON.stringify(chat) });
+  assert.equal(await res.text(), 'data: [DONE]\n\n');
+  const send = body => loader.fetch(new Request(`${base}/responses`, { method: 'POST', body: JSON.stringify(body) }));
+  await send({ model: 'native', input: '另一个问题', stream: true, store: true });
+  assert.equal((await send({ tools: [{ type: 'web_search' }] })).status, 400);
+  assert.equal((await loader.fetch('https://other.invalid/responses')).status, 404);
+  assert.deepEqual(calls.map(c => c.url), [`${base}/chat/completions?tag=shrimp-brain-v2`, `${base}/responses?tag=shrimp-brain-v2`]);
+  assert.deepEqual(calls[0].body, chat);
+  assert.equal(calls[0].context.question, '问题');
+  assert.equal(calls[1].context.question, '另一个问题');
+  assert.notEqual(calls[1].context.callId, calls[0].context.callId);
+  assert.notEqual(calls[1].body.store, true);
+});
+
+test('Sigma 会话检查异常保留 HTTP 状态和业务码，不切换旧网关', async () => {
+  const calls = [];
+  const hooks = await BohriumPlugin({}, { fetch: async url => {
+    calls.push(String(url));
+    return Response.json({ code: 'SESSION_CHECK_UNAVAILABLE' }, { status: 503 });
+  } });
+  const auth = { type: 'oauth', access: 'jwt', gatewayKey: 'old' };
+  await assert.rejects(hooks.provider.models({}, { auth }), {
+    status: 503, code: 'SESSION_CHECK_UNAVAILABLE', message: /503.*SESSION_CHECK_UNAVAILABLE/,
+  });
+  assert.deepEqual(calls, ['https://www.bohrium.com/bohrapi/v1/sigma-search/api/v1/scix/llm/models?tag=shrimp-brain-v2']);
+});
 
 test('模型目录真实刷新并按 API 凭据隔离，旧模型不回填', async () => {
   let firstCatalog = [{ id: 'live-alpha', protocols: ['responses'] }];
@@ -177,6 +219,9 @@ test('模型目录真实刷新并按 API 凭据隔离，旧模型不回填', asy
   const other = await hooks.provider.models(provider, { auth: { type: 'api', key: 'key-b' } });
   assert.deepEqual(Object.keys(other), ['live-beta']);
   assert.equal(other['live-beta'].api.npm, '@ai-sdk/openai-compatible');
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'key-b' }));
+  assert.equal(loader.baseURL, 'https://gateway.example.invalid/v1');
+  assert.equal(other['live-beta'].api.url, loader.baseURL);
 });
 
 test('同账号并发任务合并且当日完成结果持久化', async () => {

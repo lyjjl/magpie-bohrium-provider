@@ -11,7 +11,6 @@ function paperReferences(value, papers = new Map(), visited = new Set()) {
 function outgoingMessage(text, state, sessionId = '') {
   return {
     sessionId,
-    system: { payload: state },
     channel: {
       schema: 'fe', version: 'v1', agent: '', branchId: '', sourceSessionId: '', sourceQuestionId: '', questionId: '',
       answerId: crypto.randomUUID(), messageId: crypto.randomUUID(), role: 'user', auth: 1,
@@ -19,8 +18,9 @@ function outgoingMessage(text, state, sessionId = '') {
         localMessageId: crypto.randomUUID(), layout: 'main', type: 'ui', subType: '@bohrium-chat/common/markdown',
         content: { text }, response: {}, actionList: [{ key: 'text', action: 'append' }],
       },
-      entities: [], state: { front_end_state: {} }, meta: { source: 'web' },
+      entities: [], state: {}, meta: {},
     },
+    system: { payload: state },
   };
 }
 
@@ -117,15 +117,19 @@ export class NativeResearchChat {
     const agentId = adk ? 'science_navigator' : 'sn';
     const scene = adk ? 'adk_science_navigator' : 'paper';
     const state = {
-      agentId, scene, model,
-      biz: { sn: { model, modelOptionKey: `${tutor ? 'science_navigator' : 'sn'}:${model}`, discipline: 'All', journal_type: 'foreign' } },
+      model, agentId, sessionId: '', scene, streaming: true,
+      biz: { sn: { model, modelOptionKey: `${tutor ? 'science_navigator' : 'sn'}:${model}`, discipline: 'All', journal_type: 'foreign' }, uploadList: [] },
     };
     const text = '请用两句话解释 Materials Project 怎样利用第一性原理计算帮助筛选稳定材料，并给出一篇相关研究论文。';
-    const body = { query: text, model, discipline: 'All', scene, resource_id_list: [], journal_type: 'foreign', snp_version: this.version };
+    const body = { query: text, model, discipline: 'All', scene };
     const snp = this.gray[scene]?.inGray === true;
     if (snp) body.SNPReq = outgoingMessage(text, state);
+    body.resource_id_list = [];
+    body.journal_type = 'foreign';
+    body.snp_version = this.version;
     const created = await this.request(`${sigma}/api/v4/ai_search/sessions`, { body, signal: this.signal });
     if (!created?.sessionId) throw new Error('研究会话响应等待 sessionId');
+    state.sessionId = created.sessionId;
     const session = { sessionId: created.sessionId, state, finished: false, answer: '' };
     this.own({ kind: 'session', sessionId: session.sessionId });
     if (snp) {

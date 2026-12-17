@@ -9,10 +9,8 @@ export async function startCaptchaServer({
   client,
   phone,
   completeLogin = code => login(phone, code),
-  requireSetup = false,
+  afterLogin = async () => {},
   registrationUrl,
-  getAgreements = async () => [],
-  completeSetup = session => session,
   signal,
   formatError = error => error.message,
 } = {}) {
@@ -21,7 +19,6 @@ export async function startCaptchaServer({
   let url;
   let sending;
   let signingIn;
-  let settingUp;
   let codeSent = false;
   let loginSession;
   let session;
@@ -48,29 +45,6 @@ export async function startCaptchaServer({
     res.end(JSON.stringify(value));
   }
 
-  function exposedAgreements(items) {
-    if (!Array.isArray(items)) throw new Error('门户协议配置格式无效');
-    return items.map(item => {
-      const { key, title, url: href, version } = item ?? {};
-      let parsed;
-      try { parsed = new URL(href); } catch { throw new Error('门户协议链接无效'); }
-      if (typeof key !== 'string' || !key || typeof title !== 'string' || !title ||
-          typeof version !== 'string' || !version || parsed.protocol !== 'https:') {
-        throw new Error('门户协议配置格式无效');
-      }
-      return { key, title, version, url: parsed.href };
-    });
-  }
-
-  function sameAgreementVersions(accepted, current) {
-    if (!Array.isArray(accepted) || accepted.length !== current.length) return false;
-    const received = new Map();
-    for (const agreement of accepted) {
-      if (!agreement || typeof agreement.key !== 'string' || typeof agreement.version !== 'string' || received.has(agreement.key)) return false;
-      received.set(agreement.key, agreement.version);
-    }
-    return current.every(({ key, version }) => received.get(key) === version);
-  }
 
   async function readBody(req) {
     let text = '';
@@ -103,16 +77,10 @@ export async function startCaptchaServer({
       return;
     }
     if (req.method === 'GET' && req.url === '/status') {
-      json(res, 200, requireSetup
-        ? { codeSent, authenticated: !!session, loginAuthenticated: !!loginSession, setupComplete: !!session, setupRequired: true }
-        : { codeSent, authenticated: !!session });
+      json(res, 200, { codeSent, authenticated: !!session });
       return;
     }
-    if (req.method === 'GET' && req.url === '/agreements' && requireSetup && loginSession) {
-      json(res, 200, { agreements: exposedAgreements(await getAgreements(loginSession)) });
-      return;
-    }
-    if (req.method !== 'POST' || !['/phone', '/verify', '/login', '/setup'].includes(req.url)) {
+    if (req.method !== 'POST' || !['/phone', '/verify', '/login'].includes(req.url)) {
       json(res, 404, { message: '请选择登录页面入口' });
       return;
     }
@@ -157,34 +125,12 @@ export async function startCaptchaServer({
           .catch(error => { signingIn = undefined; throw error; });
         loginSession = await signingIn;
       }
-      if (requireSetup) {
-        json(res, 200, { authenticated: true, agreements: exposedAgreements(await getAgreements(loginSession)) });
-        return;
-      }
+      await afterLogin(loginSession);
       session = loginSession;
       json(res, 200, { authenticated: true, user: session.user });
       settleAuthentication(null, session);
       return;
     }
-    if (!requireSetup || !loginSession) {
-      json(res, 409, { message: '请先完成短信登录' });
-      return;
-    }
-    const agreements = exposedAgreements(await getAgreements(loginSession));
-    if (!sameAgreementVersions(data.agreements, agreements)) {
-      json(res, 409, { message: '协议版本已更新，请重新阅读并同意', agreements });
-      return;
-    }
-    if (session) {
-      json(res, 200, { configured: true });
-      return;
-    }
-    settingUp ??= completeSetup(loginSession, agreements)
-      .then(result => { session = result; return result; })
-      .catch(error => { settingUp = undefined; throw error; });
-    const completed = await settingUp;
-    json(res, 200, { configured: true });
-    settleAuthentication(null, completed);
   }
 
   const server = createServer((req, res) => {
@@ -192,9 +138,7 @@ export async function startCaptchaServer({
       if (!res.headersSent) {
         const status = error.status === 409 ? 409 : 502;
         const message = formatError(error, req.url);
-        json(res, status, status === 409 && Array.isArray(error.agreements)
-          ? { message, agreements: exposedAgreements(error.agreements) }
-          : { message });
+        json(res, status, { message });
       } else {
         res.destroy(error);
       }

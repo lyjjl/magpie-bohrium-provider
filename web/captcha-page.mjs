@@ -8,17 +8,13 @@ const phoneForm = document.querySelector('#phone-form');
 const phoneInput = document.querySelector('#phone-input');
 const account = document.querySelector('#account');
 const phoneLabel = document.querySelector('#phone');
-const setupForm = document.querySelector('#account-setup');
-const agreementsRoot = document.querySelector('#agreements');
-const createKeyButton = document.querySelector('#create-key');
 const pageTitle = document.querySelector('#page-title');
 const registrationLink = document.querySelector('#registration-link');
 const registrationAnchor = document.querySelector('#registration-anchor');
 let config;
-let agreements = [];
 
 function showLoggedIn() {
-  status.textContent = config?.setupRequired ? '登录成功，可以返回 Magpie' : '登录成功，会话已保存';
+  status.textContent = '登录成功，会话已保存';
   button.disabled = true;
   loginButton.disabled = true;
   codeInput.value = '';
@@ -26,42 +22,8 @@ function showLoggedIn() {
   form.hidden = true;
   loginForm.hidden = true;
   phoneForm.hidden = true;
-  setupForm.hidden = true;
 }
 
-function updateConsent() {
-  createKeyButton.disabled = agreements.length > 0 &&
-    agreementsRoot.querySelectorAll('input[type=checkbox]:checked').length !== agreements.length;
-}
-
-function showSetup(currentAgreements) {
-  agreements = currentAgreements;
-  agreementsRoot.replaceChildren();
-  for (const agreement of agreements) {
-    const row = document.createElement('div');
-    row.className = 'agreement';
-    const label = document.createElement('label');
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.name = agreement.key;
-    const link = document.createElement('a');
-    link.href = agreement.url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = `阅读《${agreement.title}》`;
-    label.append(checkbox, `我已阅读并同意《${agreement.title}》（${agreement.version}）`);
-    row.append(label, link);
-    agreementsRoot.append(row);
-    checkbox.addEventListener('change', updateConsent);
-  }
-  form.hidden = true;
-  loginForm.hidden = true;
-  phoneForm.hidden = true;
-  setupForm.hidden = false;
-  createKeyButton.disabled = agreements.length > 0;
-  status.textContent = agreements.length ? '请阅读并同意当前协议后创建密钥' : '当前无待确认协议';
-  agreementsRoot.querySelector('input')?.focus();
-}
 
 const sdk = new Promise((resolve, reject) => {
   const script = document.createElement('script');
@@ -81,16 +43,12 @@ async function readResult(response) {
   return result;
 }
 
-async function readAgreements() {
-  return fetch('/agreements').then(readResult).then(result => result.agreements);
-}
-
 try {
   const [settings, state] = await Promise.all([
     fetch('/config').then(readResult),
     fetch('/status').then(readResult),
   ]);
-  config = { ...settings, setupRequired: state.setupRequired };
+  config = settings;
   if (config.registrationUrl) {
     document.title = '注册并登录';
     pageTitle.textContent = document.title;
@@ -111,10 +69,8 @@ try {
     loginForm.hidden = true;
     status.textContent = '请输入手机号';
   }
-  if (state.setupComplete || (!state.setupRequired && state.authenticated)) {
+  if (state.authenticated) {
     showLoggedIn();
-  } else if (state.loginAuthenticated) {
-    showSetup(await readAgreements());
   } else {
     button.disabled = false;
     if (state.codeSent) status.textContent = '请输入短信验证码';
@@ -167,32 +123,11 @@ loginForm.addEventListener('submit', async event => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code: codeInput.value.trim() }),
     }).then(readResult);
-    if (result.agreements) showSetup(result.agreements);
-    else showLoggedIn();
+    showLoggedIn();
   } catch (error) {
     status.textContent = error.message;
     loginButton.disabled = false;
     codeInput.focus();
-  }
-});
-
-setupForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  updateConsent();
-  if (createKeyButton.disabled) return;
-  createKeyButton.disabled = true;
-  status.textContent = '正在设置模型网关密钥';
-  try {
-    await fetch('/setup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agreements: agreements.map(({ key, version }) => ({ key, version })) }),
-    }).then(readResult);
-    showLoggedIn();
-  } catch (error) {
-    if (error.result?.agreements) showSetup(error.result.agreements);
-    else createKeyButton.disabled = false;
-    status.textContent = error.message;
   }
 });
 

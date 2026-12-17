@@ -3,12 +3,7 @@ import { startMagpieFixture } from './magpie-fixture.mjs';
 
 const phone = '13000000000';
 const smsCode = '012345';
-const oauthGatewayKey = 'fixture-oauth-gateway-key';
 const token = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ userId: 42, orgId: 0, exp: 4102444800 })).toString('base64url')}.fixture`;
-const agreements = [
-  { key: 'payg_terms', title: '模型服务协议', version: 'fixture-1', url: 'https://example.invalid/payg' },
-  { key: 'content_storage', title: '数据授权使用协议', version: 'fixture-1', url: 'https://example.invalid/storage' },
-];
 const taskKeys = [
   'bohrium_science_space_web',
   'bohrium_science_space_client',
@@ -39,11 +34,18 @@ export async function startMagpieAccountFixture({ newcomer = false } = {}) {
 
     if (path.startsWith('/v1/')) {
       const authorization = req.headers.authorization;
-      if (authorization !== 'Bearer fixture-key' && authorization !== `Bearer ${oauthGatewayKey}`) {
+      if (authorization !== 'Bearer fixture-key' && authorization !== `Bearer ${token}`) {
         reply(401, { error: { message: 'fixture key required' } });
         return;
       }
-      const upstream = await fetch(new URL(req.url, modelFixture.url), {
+      if (path === '/v1/models' && authorization === `Bearer ${token}`) {
+        reply(200, { data: [
+          { id: 'fixture-responses', api: 'responses', presentation: { visible: true } },
+          { id: 'fixture-chat', api: 'chat_completions', presentation: { visible: true } },
+        ] });
+        return;
+      }
+      const upstream = await fetch(new URL(path, modelFixture.url), {
         method: req.method,
         headers: {
           authorization: 'Bearer fixture-key',
@@ -73,18 +75,6 @@ export async function startMagpieAccountFixture({ newcomer = false } = {}) {
     }
     if (req.method === 'GET' && path === '/api/v1/auth/me') {
       reply(200, { userId: '42', phone });
-      return;
-    }
-    if (req.method === 'GET' && path === '/portal-config') {
-      reply(200, { payg_agreements: agreements });
-      return;
-    }
-    if (path === '/portal-api/api-keys' && req.method === 'GET') {
-      reply(200, { data: [] });
-      return;
-    }
-    if (path === '/portal-api/api-keys' && req.method === 'POST') {
-      reply(200, { id: 'fixture-magpie-key-id', name: 'Magpie', key: oauthGatewayKey });
       return;
     }
     if (req.method === 'GET' && path === '/portal-api/overview') {
@@ -146,6 +136,7 @@ export async function startMagpieAccountFixture({ newcomer = false } = {}) {
     url: baseUrl,
     options: {
       gatewayUrl: `${baseUrl}/v1`,
+      sigmaUrl: `${baseUrl}/v1`,
       portalUrl: baseUrl,
       platformUrl: baseUrl,
       apiBaseUrl: baseUrl,

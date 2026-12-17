@@ -30,6 +30,7 @@ function fixture(options = {}) {
     assert.equal(headers.get('authorization'), 'Bearer test-token');
     assert.equal(headers.get('x-bohrium-platform'), 'web');
     assert.equal(headers.get('content-language'), 'zh-cn');
+    assert.deepEqual(JSON.parse(Buffer.from(headers.get('x-bohrium-params'), 'base64').toString()), { loginSource: 'phone_code', utmSource: '' });
     if (url.pathname === taskListPath) {
       if (options.failList) throw new Error('network disconnected');
       assert.equal(url.searchParams.get('scene'), 'novice_task_membership');
@@ -158,11 +159,27 @@ test('七项原生行为经服务端确认后完成，只清理插件自建资�
   const followup = f.calls.find(call => call.path.endsWith('/session/chat_agent'));
   const creates = f.calls.filter(call => call.path.endsWith('/ai_search/sessions'));
   assert.equal(followup.body.SNPReq.sessionId, 'owned-session-2');
+  assert.equal(followup.body.SNPReq.system.payload.sessionId, 'owned-session-2');
   assert.deepEqual(creates.map(call => call.body.model), ['reason', 'pro']);
   assert.equal(f.calls.some(call => call.path.endsWith('/novice_task/done') || call.path.endsWith('/session/list')), false);
   const before = f.calls.length;
   const repeat = await f.client.run();
   assert.equal(repeat.state, 'completed');
+  assert.equal(f.calls.length, before + 1);
+});
+
+test('仅授权 AI 小导师时只执行该项，保留其余六项等待', async () => {
+  const f = fixture();
+  const result = await f.client.run({ taskKeys: ['ai_tutor_asking'] });
+  assert.equal(result.state, 'active');
+  assert.equal(result.tasks[0].state, 'completed');
+  assert.ok(result.tasks.slice(1).every(task => task.state === 'pending' && task.status === 0));
+  assert.deepEqual(f.calls.filter(call => call.path.endsWith('/ai_search/sessions')).map(call => call.body.model), ['reason']);
+  assert.equal(f.calls.some(call => call.path.startsWith(library) || call.path.endsWith('/session/chat_agent') || call.path.endsWith('/share')), false);
+  assert.deepEqual(f.sessions, new Set(['user-session']));
+  assert.deepEqual(result.cleanup.pending, []);
+  const before = f.calls.length;
+  await f.client.run({ taskKeys: ['ai_tutor_asking'] });
   assert.equal(f.calls.length, before + 1);
 });
 
@@ -324,8 +341,20 @@ test('AI 导师和 Pro 按当前灰度与语义模型选择目标，不读取用
       assert.equal(call.body.SNPReq.channel.schema, 'fe');
       assert.equal(call.body.SNPReq.channel.role, 'user');
       assert.equal(call.body.SNPReq.channel.uiInfo.subType, '@bohrium-chat/common/markdown');
-      assert.equal(call.body.SNPReq.system.payload.model, call.body.model);
-      assert.equal(call.body.SNPReq.system.payload.agentId, call.body.scene === 'paper' ? 'sn' : 'science_navigator');
+      assert.equal(call.headers.get('accept'), 'application/json, text/plain, */*');
+      assert.deepEqual(call.body.SNPReq.channel.state, {});
+      assert.deepEqual(call.body.SNPReq.channel.meta, {});
+      assert.deepEqual(call.body.SNPReq.system.payload, {
+        model: call.body.model,
+        agentId: call.body.scene === 'paper' ? 'sn' : 'science_navigator',
+        sessionId: '',
+        scene: call.body.scene,
+        streaming: true,
+        biz: {
+          sn: { model: call.body.model, modelOptionKey: `${call.body.model === 'reason' ? 'science_navigator' : 'sn'}:${call.body.model}`, discipline: 'All', journal_type: 'foreign' },
+          uploadList: [],
+        },
+      });
     }
     assert.equal(f.calls.some(call => call.path.endsWith('/session/list') || call.path.endsWith('/novice_task/done')), false);
     assert.deepEqual(f.sessions, new Set(['user-session']));
@@ -338,6 +367,7 @@ test('已有问答进度时追问仍创建自有会话，不选择用户历史',
   assert.equal(result.state, 'completed');
   const followup = f.calls.find(call => call.path.endsWith('/session/chat_agent'));
   assert.equal(followup.body.SNPReq.sessionId, f.lastSession);
+  assert.equal(followup.body.SNPReq.system.payload.sessionId, f.lastSession);
   assert.equal(f.calls.filter(call => call.path.endsWith('/ai_search/sessions')).length, 1);
   assert.equal(f.calls.some(call => call.path.endsWith('/session/list')), false);
   assert.deepEqual(f.sessions, new Set(['user-session']));
@@ -367,15 +397,15 @@ test('新建笔记和会话清理结果可序列化持久化，并由下次运�
   assert.deepEqual(next.sessions, new Set(['user-session']));
 });
 
-test('站点验证页保留真实进度并停止本轮依赖操作', async () => {
+for (const status of [200, 405]) test(`站点 HTML HTTP ${status} 保留真实进度并停止本轮依赖操作`, async () => {
   const f = fixture({
     handler: ({ url }) => url.pathname.endsWith('/ai_search/sessions')
-      ? new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { headers: { 'content-type': 'text/html' } })
+      ? new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { status, headers: { 'content-type': 'text/html' } })
       : undefined,
   });
   const result = await f.client.run();
   assert.equal(result.state, 'failed');
-  assert.equal(result.message, '站点验证待完成');
+  assert.equal(result.message, status === 200 ? '站点验证待完成' : '站点安全校验 HTTP 405');
   assert.ok(result.tasks.every(task => task.status === 0));
   assert.equal(result.tasks[0].state, 'failed');
   assert.ok(result.tasks.slice(1).every(task => task.state === 'pending'));

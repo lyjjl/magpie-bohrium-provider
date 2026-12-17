@@ -6,10 +6,6 @@ function jwtFor(userId) {
   return `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ userId, exp: 1_900_000_000 })).toString('base64url')}.signature`;
 }
 const jwt = jwtFor('42');
-const agreements = [
-  { key: 'payg_terms', title: '按量付费协议', version: '1.1', url: 'https://portal.test/agreement-token' },
-  { key: 'content_storage', title: '内容存储协议', version: '1.1', url: 'https://portal.test/agreement-data-token' },
-];
 
 function fixtureFetch(calls, { failBindOnce = false } = {}) {
   let bindFailed = false;
@@ -56,18 +52,6 @@ function fixtureFetch(calls, { failBindOnce = false } = {}) {
       const token = new Headers(init.headers).get('Authorization')?.replace(/^Bearer /, '');
       const userId = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).userId;
       result = { userId, phone: userId === '42' ? '13000000000' : `1300000000${userId}` };
-    } else if (url.pathname === '/portal-config') {
-      result = { payg_agreements: agreements.map((agreement, index) => ({
-        ...agreement,
-        url: index === 0 ? '/agreement-token' : '/agreement-data-token',
-      })) };
-    } else if (url.pathname.endsWith('/api-keys') && (init.method ?? 'GET') === 'GET') {
-      result = [];
-    } else if (url.pathname.endsWith('/api-keys') && init.method === 'POST') {
-      const headers = new Headers(init.headers);
-      const auth = headers.get('X-Bohrium-Token') ?? headers.get('Authorization')?.replace(/^Bearer /, '');
-      const userId = JSON.parse(Buffer.from(auth.split('.')[1], 'base64url').toString()).userId;
-      result = { id: `key-${userId}`, name: 'Magpie', key: userId === '42' ? 'gateway-secret' : `gateway-${userId}` };
     } else {
       throw new Error(`Unexpected fixture request ${init.method ?? 'GET'} ${url.pathname}`);
     }
@@ -83,7 +67,7 @@ async function postLocal(url, route, value) {
   });
 }
 
-test('账号登录先取得当前协议，明确同意后返回 OAuth 与 Magpie 密钥元数据', async t => {
+test('账号登录直接返回 OAuth JWT 账号且不创建门户密钥', async t => {
   const calls = [];
   const controller = new AbortController();
   const login = await beginAccountLogin({
@@ -94,8 +78,6 @@ test('账号登录先取得当前协议，明确同意后返回 OAuth 与 Magpie
     portalUrl: 'https://portal.test',
   });
   t.after(() => controller.abort());
-  const callback = login.callback('oauth-state');
-  callback.catch(() => {});
   const verify = await postLocal(login.url, '/verify', { ret: 0, ticket: 'human-ticket', randstr: 'human-randstr' });
   assert.equal(verify.status, 200);
   const captchaConfig = await (await fetch(new URL('/config', login.url))).json();
@@ -104,38 +86,28 @@ test('账号登录先取得当前协议，明确同意后返回 OAuth 与 Magpie
   assert.equal(JSON.stringify(captchaConfig).includes('gateway-secret'), false);
   const browserLogin = await postLocal(login.url, '/login', { code: '012345' });
   const loginJson = await browserLogin.json();
-  assert.deepEqual(loginJson.agreements, agreements);
+  assert.deepEqual(loginJson, { authenticated: true, user: { userId: '42', phone: '13000000000' } });
   assert.equal(JSON.stringify(loginJson).includes(jwt), false);
   assert.equal(JSON.stringify(loginJson).includes('gateway-secret'), false);
   const statusJson = await (await fetch(new URL('/status', login.url))).json();
-  assert.equal(statusJson.loginAuthenticated, true);
+  assert.deepEqual(statusJson, { codeSent: true, authenticated: true });
   assert.equal(JSON.stringify(statusJson).includes(jwt), false);
   assert.equal(JSON.stringify(statusJson).includes('gateway-secret'), false);
   assert.equal(calls.some(call => call.url.pathname.endsWith('/api-keys') && call.method === 'POST'), false);
-
-  const setup = await postLocal(login.url, '/setup', {
-    agreements: agreements.map(({ key, version }) => ({ key, version })),
-  });
-  const setupJson = await setup.json();
-  assert.deepEqual(setupJson, { configured: true });
-  assert.equal(JSON.stringify(setupJson).includes('gateway-secret'), false);
+  const callback = login.callback('oauth-state');
+  callback.catch(() => {});
   const result = await callback;
   assert.deepEqual(result, {
     type: 'success', access: jwt, refresh: jwt, expires: 1_900_000_000_000,
-    accountId: '13000000000', uid: '42', gatewayKey: 'gateway-secret',
-    gatewayKeyId: 'key-42', autoTasks: true,
+    accountId: '13000000000', uid: '42', autoTasks: true,
   });
-  const create = calls.find(call => call.url.pathname.endsWith('/api-keys') && call.method === 'POST');
-  assert.deepEqual(create.body, {
-    name: 'Magpie', payment_method: 'photon_only',
-    agreements: agreements.map(({ key, version }) => ({ key, version })),
-  });
-  assert.equal(calls.findIndex(call => call.url.pathname.endsWith('/api-keys') && call.method === 'POST') > calls.findIndex(call => call.url.pathname === '/portal-config'), true);
+  assert.equal('gatewayKey' in result, false);
+  assert.equal(calls.some(call => call.url.pathname === '/portal-config' || call.url.pathname.endsWith('/api-keys')), false);
   assert.equal(result.registration, undefined);
   assert.equal(calls.some(call => call.url.hostname === 'l.dp-lib.com' || call.url.pathname.startsWith('/platform-gateway/v1/activity/invite/')), false);
 });
 
-test('注册并登录匿名解析邀请，绑定失败后重试复用短信会话并先于密钥创建完成绑定', async t => {
+test('注册并登录匿名解析邀请，绑定失败后重试复用短信会话完成绑定', async t => {
   const calls = [];
   const controller = new AbortController();
   const registrationUrl = 'https://l.dp-lib.com/ieRTpZBU';
@@ -161,20 +133,13 @@ test('注册并登录匿名解析邀请，绑定失败后重试复用短信会�
   const firstLoginJson = await firstLogin.json();
   assert.deepEqual(firstLoginJson, { message: '注册并登录尚待完成，请重试' });
   const retainedStatus = await (await fetch(new URL('/status', login.url))).json();
-  assert.equal(retainedStatus.loginAuthenticated, true);
+  assert.deepEqual(retainedStatus, { codeSent: true, authenticated: false });
   assert.equal(calls.some(call => call.url.pathname === '/portal-config' || call.url.pathname.endsWith('/api-keys')), false);
 
   const retry = await postLocal(login.url, '/login', { code: '012345' });
   assert.equal(retry.status, 200, await retry.clone().text());
   const loginJson = await retry.json();
-  assert.deepEqual(loginJson.agreements, agreements);
-  const statusJson = await (await fetch(new URL('/status', login.url))).json();
-  assert.equal(statusJson.loginAuthenticated, true);
-  const setup = await postLocal(login.url, '/setup', {
-    agreements: agreements.map(({ key, version }) => ({ key, version })),
-  });
-  const setupJson = await setup.json();
-  assert.deepEqual(setupJson, { configured: true });
+  assert.deepEqual(loginJson, { authenticated: true, user: { userId: '42', phone: '13000000000' } });
 
   const result = await callback;
   assert.deepEqual(result.registration, {
@@ -183,7 +148,7 @@ test('注册并登录匿名解析邀请，绑定失败后重试复用短信会�
     actualBoundRef: 'fixture-inviter', inviteeStatus: 'bound',
   });
   assert.equal(result.autoTasks, true);
-  assert.equal(result.gatewayKey, 'gateway-secret');
+  assert.equal('gatewayKey' in result, false);
   assert.equal(JSON.stringify(result.registration).includes(jwt), false);
   assert.equal(JSON.stringify(result.registration).includes('gateway-secret'), false);
 
@@ -198,10 +163,8 @@ test('注册并登录匿名解析邀请，绑定失败后重试复用短信会�
   const phoneCodeCalls = calls.filter(call => call.url.pathname === '/api/account/v2/login/phone_code');
   assert.equal(sendCodeCalls.length, 1);
   assert.equal(phoneCodeCalls.length, 1);
-  const keyCreateIndex = calls.findIndex(call => call.url.pathname.endsWith('/api-keys') && call.method === 'POST');
-  const confirmedDetailIndex = calls.findLastIndex(call => call.url.pathname.endsWith('/activity/invite/detail'));
-  assert.equal(keyCreateIndex > confirmedDetailIndex, true);
-  const localResponses = [configJson, verifyJson, firstLoginJson, retainedStatus, loginJson, statusJson, setupJson];
+  assert.equal(calls.some(call => call.url.pathname.endsWith('/api-keys')), false);
+  const localResponses = [configJson, verifyJson, firstLoginJson, retainedStatus, loginJson];
   for (const value of localResponses) {
     const response = JSON.stringify(value);
     assert.equal(response.includes(jwt), false);
@@ -224,12 +187,11 @@ test('两个独立登录桥按各自手机号完成并发登录', async t => {
     const verify = await postLocal(bridge.url, '/verify', { ret: 0, ticket: `ticket-${bridge.url}`, randstr: 'randstr' });
     assert.equal(verify.status, 200);
     await postLocal(bridge.url, '/login', { code: '012345' });
-    await postLocal(bridge.url, '/setup', { agreements: agreements.map(({ key, version }) => ({ key, version })) });
   }
   const results = await Promise.all(callbacks);
   assert.deepEqual(results.map(result => result.accountId), ['13000000001', '13000000002']);
   assert.deepEqual(results.map(result => result.uid), ['1', '2']);
-  assert.deepEqual(results.map(result => result.gatewayKey), ['gateway-1', 'gateway-2']);
+  assert.deepEqual(results.map(result => 'gatewayKey' in result), [false, false]);
 });
 
 test('调用方取消会关闭本地登录桥并拒绝 OAuth callback', async () => {

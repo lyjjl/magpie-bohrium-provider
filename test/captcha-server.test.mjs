@@ -2,11 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startCaptchaServer } from '../src/captcha-server.mjs';
 
-const agreements = [
-  { key: 'payg_terms', title: '按量付费协议', version: '1.1', url: 'https://coding-plan.dp.tech/terms' },
-  { key: 'content_storage', title: '内容存储协议', version: '1.1', url: 'https://coding-plan.dp.tech/storage' },
-];
-
 async function bridge(t, sendCode, completeLogin) {
   const result = await startCaptchaServer({
     phone: '13000000000',
@@ -78,7 +73,6 @@ test('配置仅向本地页面交付公开注册链接并保持账户凭据在�
   const registrationUrl = 'https://www.bohrium.com/bohrscience/invite?activityId=2&ref=invite-ref';
   const session = {
     token: 'private-token',
-    gatewayKey: 'private-gateway-key',
     user: { userId: '42' },
   };
   const server = await startCaptchaServer({
@@ -95,7 +89,6 @@ test('配置仅向本地页面交付公开注册链接并保持账户凭据在�
   const config = await (await fetch(`${server.url}/config`)).json();
   assert.equal(config.registrationUrl, registrationUrl);
   assert.equal(JSON.stringify(config).includes('private-token'), false);
-  assert.equal(JSON.stringify(config).includes('private-gateway-key'), false);
 
   const login = await (await submitCode(server, '012345')).json();
   assert.deepEqual(login, { authenticated: true, user: session.user });
@@ -133,72 +126,41 @@ test('验证取消、空票据、无效 JSON 和跨站提交保持零次发码',
   assert.equal(sends, 0);
 });
 
-test('账户模式仅交付协议并在用户同意后完成登录，错误短信码仍可重试', async t => {
+test('账户模式执行登录后的注册动作，动作重试复用已登录短信会话', async t => {
   let logins = 0;
-  let setups = 0;
+  let attempts = 0;
   const account = { token: 'jwt-secret', user: { userId: '42' } };
   const server = await startCaptchaServer({
     phone: '13000000000',
-    requireSetup: true,
-    getAgreements: async () => agreements,
-    completeSetup: async (session, accepted) => {
-      setups++;
-      assert.equal(session, account);
-      assert.deepEqual(accepted, agreements);
-      return { ...session, gatewayKey: 'gateway-secret' };
-    },
-    completeLogin: async code => {
+    completeLogin: async () => {
       logins++;
-      if (code === '000000') throw new Error('invalid SMS code');
       return account;
     },
-    client: {
-      getCaptchaConfig: async () => ({ captchaAppId: 194611140, signAppIdStr: 'signed-app-id' }),
-      sendCode: async () => {},
+    afterLogin: async session => {
+      assert.equal(session, account);
+      if (++attempts === 1) throw new Error('invitation bind failed');
     },
-  });
-  t.after(() => server.close());
-
-  const failed = await submitCode(server, '000000');
-  assert.equal(failed.status, 502);
-  const login = await submitCode(server, '012345');
-  assert.deepEqual(await login.json(), { authenticated: true, agreements });
-  assert.equal(logins, 2);
-  assert.equal(setups, 0);
-
-  const result = await fetch(`${server.url}/setup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: server.url },
-    body: JSON.stringify({ agreements: agreements.map(({ key, version }) => ({ key, version })) }),
-  });
-  assert.deepEqual(await result.json(), { configured: true });
-  assert.equal(setups, 1);
-  const completed = await server.authenticated;
-  assert.equal(completed.token, 'jwt-secret');
-  assert.equal(completed.gatewayKey, 'gateway-secret');
-});
-
-test('账户模式对过期协议要求重新同意，浏览器响应不含账户凭据', async t => {
-  let current = agreements;
-  const server = await startCaptchaServer({
-    phone: '13000000000',
-    requireSetup: true,
-    getAgreements: async () => current,
-    completeSetup: async session => session,
-    completeLogin: async () => ({ token: 'jwt-secret', user: { userId: '42' } }),
     client: { getCaptchaConfig: async () => ({}), sendCode: async () => {} },
   });
   t.after(() => server.close());
-  const login = await (await submitCode(server, '012345')).json();
-  assert.equal(JSON.stringify(login).includes('jwt-secret'), false);
-  current = [{ ...agreements[0], version: '2.0' }, agreements[1]];
-  const stale = await fetch(`${server.url}/setup`, {
+  const failed = await submitCode(server, '012345');
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { message: 'invitation bind failed' });
+  const retry = await submitCode(server, '012345');
+  assert.deepEqual(await retry.json(), { authenticated: true, user: account.user });
+  assert.equal(logins, 1);
+  assert.equal(attempts, 2);
+  assert.equal(await server.authenticated, account);
+});
+
+test('setup 入口保持移除状态', async t => {
+  const server = await bridge(t, async () => {});
+  const response = await fetch(`${server.url}/setup`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: server.url },
-    body: JSON.stringify({ agreements: agreements.map(({ key, version }) => ({ key, version })) }),
+    body: '{}',
   });
-  assert.equal(stale.status, 409);
-  assert.deepEqual(await stale.json(), { message: '协议版本已更新，请重新阅读并同意', agreements: current });
+  assert.equal(response.status, 404);
 });
 
 test('发码拒绝会返回页面，新的人工验证结果可重新提交', async t => {

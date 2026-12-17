@@ -6,11 +6,4 @@
 !/src/
 !/web/
 !/test/
-!/docs/
-/docs/*
-!/docs/Magpie插件.md
-!/docs/自动任务协议.md
-!/docs/Web任务协议.md
-!/docs/App任务协议.md
-!/docs/模型网关协议.md
-!/docs/对话协议.md
+/docs/

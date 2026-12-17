@@ -1,6 +1,8 @@
 
 export const GATEWAY_URL = 'https://open.bohrium.com/openapi/model-gateway/v1';
 export const PORTAL_URL = 'https://coding-plan.dp.tech';
+export const SIGMA_URL = 'https://www.bohrium.com/bohrapi/v1/sigma-search/api/v1/scix/llm';
+const SIGMA_TAG = 'shrimp-brain-v2';
 
 const ACCOUNT_PATH = '/portal-api';
 const MODEL_PATHS = new Set(['/responses', '/chat/completions', '/messages']);
@@ -9,11 +11,12 @@ const HOSTED_TOOLS = new Set([
 ]);
 
 export class BohriumGateway {
-  constructor({ token, key, portalUrl = PORTAL_URL, baseUrl = GATEWAY_URL, fetch = globalThis.fetch } = {}) {
+  constructor({ token, key, sigmaUrl, portalUrl = PORTAL_URL, baseUrl = GATEWAY_URL, fetch = globalThis.fetch } = {}) {
     this.token = token;
     this.key = key;
     this.portalUrl = portalUrl.replace(/\/$/, '');
-    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.sigma = Boolean(sigmaUrl);
+    this.baseUrl = (sigmaUrl ?? baseUrl).replace(/\/$/, '');
     this.fetchImpl = fetch;
   }
 
@@ -26,6 +29,24 @@ export class BohriumGateway {
   }
 
   async models({ signal } = {}) {
+    if (this.sigma) {
+      const result = await this.#json(`${this.baseUrl}/models?tag=${SIGMA_TAG}`, {
+        signal, headers: { authorization: `Bearer ${this.token}` },
+      });
+      if (!Array.isArray(result?.data)) throw new Error('Sigma 模型目录响应格式异常');
+      return result.data.filter(model => model.presentation?.visible === true && !model.hidden &&
+        [undefined, 'responses', 'chat_completions'].includes(model.api)).map(model => ({
+        id: model.id,
+        name: model.presentation.name ?? model.name,
+        protocols: [model.api === 'chat_completions' ? 'chat' : 'responses'],
+        context_length: model.context_window,
+        max_tokens: model.max_output_tokens,
+        gateway: {
+          modalities: { input: model.input },
+          reasoning: { supported: Boolean(model.reasoning_effort), effort: { levels: model.reasoning_efforts } },
+        },
+      }));
+    }
     const result = this.key
       ? await this.#json(`${this.baseUrl}/models`, { signal, headers: this.#keyHeaders() })
       : await this.#portalJson('/models', { signal });
@@ -67,10 +88,31 @@ export class BohriumGateway {
     if (url.origin !== base.origin || !url.pathname.startsWith(`${base.pathname}/`) || !MODEL_PATHS.has(url.pathname.slice(base.pathname.length))) {
       return openAIError(404, 'not_found', 'Only model inference endpoints are available through the Bohrium gateway.');
     }
+    if (this.sigma) {
+      if (url.pathname.endsWith('/messages')) return openAIError(404, 'not_found', 'Sigma 仅支持 Responses 和 Chat Completions');
+      const request = new Request(input instanceof Request ? input : url, init);
+      const data = await request.json();
+      const blocked = hostedTool(data);
+      if (blocked) return unsupportedTool(blocked);
+      delete data.model_format;
+      if (url.pathname.endsWith('/responses')) data.store = false;
+      url.searchParams.set('tag', SIGMA_TAG);
+      return this.fetchImpl(url, {
+        method: 'POST', signal: request.signal, redirect: 'error',
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          'content-type': 'application/json',
+          accept: data.stream ? 'text/event-stream' : 'application/json',
+          'x-scix-runtime': 'scix_local',
+          'x-scix-execution': executionContext(data),
+        },
+        body: JSON.stringify(data),
+      });
+    }
     if (url.pathname.endsWith('/responses')) {
       const body = init.body ?? (input instanceof Request ? await input.clone().text() : undefined);
       const blocked = blockedHostedTool(body);
-      if (blocked) return openAIError(400, 'unsupported_tool_type', `Hosted tool type "${blocked.tool.type}" executes outside the caller. Use a client-executed function/custom tool or local shell instead.`, `tools[${blocked.index}].type`);
+      if (blocked) return unsupportedTool(blocked);
     }
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     new Headers(init.headers).forEach((value, name) => headers.set(name, value));
@@ -154,13 +196,34 @@ function blockedHostedTool(body) {
   if (typeof body !== 'string' && !(body instanceof Uint8Array)) return undefined;
   let request;
   try { request = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body)); } catch { return undefined; }
+  return hostedTool(request);
+}
+
+function executionContext(body) {
+  const sessionId = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  const input = body.messages ?? body.input;
+  const content = typeof input === 'string' ? input : input?.findLast(item => item.role === 'user')?.content;
+  const text = Array.isArray(content) ? content.map(part => part.text ?? '').join('') : content ?? '';
+  return Buffer.from(JSON.stringify({
+    version: 1, scenario: 'local_agent', storeId: 'local', purpose: 'agent',
+    sessionId, rootSessionId: sessionId, runId, rootRunId: runId, callId: crypto.randomUUID(),
+    recoveryAttempt: 0, sessionCreatedAt: new Date().toISOString(), question: text.slice(0, 512),
+  })).toString('base64url');
+}
+
+function unsupportedTool({ tool, index }) {
+  return openAIError(400, 'unsupported_tool_type', `Hosted tool type "${tool.type}" executes outside the caller. Use a client-executed function/custom tool or local shell instead.`, `tools[${index}].type`);
+}
+
+function hostedTool(request) {
   if (!Array.isArray(request.tools)) return undefined;
   return request.tools.map((tool, index) => ({ tool, index })).find(({ tool }) => HOSTED_TOOLS.has(tool?.type) || (tool?.type === 'shell' && tool.environment?.type !== 'local'));
 }
 
 function apiError(status, response) {
   const detail = response?.error ?? response;
-  const error = new Error(detail?.message ?? `Bohrium returned HTTP ${status}.`);
+  const error = new Error(detail?.message ?? `Bohrium HTTP ${status}${detail?.code ? `: ${detail.code}` : ''}`);
   error.status = status;
   error.code = detail?.code;
   error.response = response;

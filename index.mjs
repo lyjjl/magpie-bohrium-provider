@@ -1,4 +1,4 @@
-import { BohriumGateway, GATEWAY_URL, toMagpieModels } from './src/gateway.mjs';
+import { BohriumGateway, SIGMA_URL, toMagpieModels } from './src/gateway.mjs';
 
 const PROVIDER = 'bohrium';
 
@@ -58,7 +58,8 @@ function userId(payload) {
 function accountGateway(auth, options) {
   return new BohriumGateway({
     token: auth.type === 'oauth' ? auth.access : undefined,
-    key: auth.type === 'api' ? auth.key : auth.gatewayKey,
+    key: auth.type === 'api' ? auth.key : undefined,
+    sigmaUrl: auth.type === 'oauth' ? options.sigmaUrl ?? SIGMA_URL : undefined,
     portalUrl: options.portalUrl,
     baseUrl: options.gatewayUrl,
     fetch: options.fetch ?? globalThis.fetch,
@@ -97,7 +98,7 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
       config.provider[PROVIDER] ??= {
         name: '玻尔科学空间',
         npm: '@ai-sdk/openai',
-        api: options.gatewayUrl ?? GATEWAY_URL,
+        api: options.sigmaUrl ?? SIGMA_URL,
         models: {},
       };
     },
@@ -118,7 +119,6 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
               registrationUrl: options.registrationUrl,
               platformUrl: options.platformUrl,
               apiBaseUrl: options.apiBaseUrl,
-              portalUrl: options.portalUrl,
               platformGatewayUrl: options.platformGatewayUrl,
               fetch: request,
             });
@@ -137,8 +137,8 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
         if (!auth) return {};
         if (auth.type === 'oauth') void runTasks(getAuth).catch(log);
         return {
-          baseURL: options.gatewayUrl ?? GATEWAY_URL,
-          apiKey: auth.type === 'api' ? auth.key : auth.gatewayKey,
+          baseURL: accountGateway(auth, options).baseUrl,
+          apiKey: auth.type === 'api' ? auth.key : 'bohrium-session',
           async fetch(input, init) {
             const current = await getAuth();
             if (!current) return Response.json({ error: { message: '请登录玻尔账号或填写 API key', type: 'authentication_error' } }, { status: 401 });
@@ -236,8 +236,8 @@ export default async function BohriumPlugin({ client, magpie } = {}, options = {
       id: PROVIDER,
       async models(provider, { auth } = {}) {
         if (!auth) return provider.models;
-        const models = await accountGateway(auth, options).models();
-        return toMagpieModels(models, { baseUrl: options.gatewayUrl ?? GATEWAY_URL });
+        const gateway = accountGateway(auth, options);
+        return toMagpieModels(await gateway.models(), { baseUrl: gateway.baseUrl });
       },
     },
   };

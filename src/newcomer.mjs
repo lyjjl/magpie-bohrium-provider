@@ -3,6 +3,7 @@ import { NativeResearchContent } from './newcomer-content.mjs';
 
 const sigma = '/bohrapi/v1/sigma-search';
 const library = '/bohrapi/v1/literature-sage';
+const phoneLoginParams = Buffer.from('{"loginSource":"phone_code","utmSource":""}').toString('base64');
 const titles = {
   ai_tutor_asking: 'AI 导师提问',
   gpt_pro_asking_v2: 'Pro 提问',
@@ -32,7 +33,7 @@ export class BohriumNewcomerTasks {
     this.platformGatewayUrl = platformGatewayUrl;
   }
 
-  async run({ signal, pendingCleanup = [] } = {}) {
+  async run({ signal, pendingCleanup = [], taskKeys: selectedTaskKeys = taskKeys } = {}) {
     const cleanup = { deleted: [], pending: [] };
     const owned = new Map();
     const own = resource => owned.set(JSON.stringify(resource), resource);
@@ -50,7 +51,9 @@ export class BohriumNewcomerTasks {
       method: method ?? (body === undefined ? 'GET' : 'POST'),
       headers: {
         Authorization: `Bearer ${this.token}`,
+        Accept: 'application/json, text/plain, */*',
         'X-Bohrium-Platform': 'web',
+        'X-Bohrium-Params': phoneLoginParams,
         'Content-Language': 'zh-cn',
         Uexid: requestId,
         Uexidchannel: 'pc',
@@ -66,7 +69,7 @@ export class BohriumNewcomerTasks {
       let result;
       try { result = JSON.parse(text); } catch {
         if (text.includes('aliyun_waf_')) {
-          const error = new Error('站点验证待完成');
+          const error = new Error(response.ok ? '站点验证待完成' : `站点安全校验 HTTP ${response.status}`);
           error.name = 'SiteVerificationRequired';
           throw error;
         }
@@ -184,7 +187,7 @@ export class BohriumNewcomerTasks {
       await readList(signal);
       state = catalogState();
       if (state === 'active') {
-        for (const key of taskKeys) {
+        for (const key of selectedTaskKeys) {
           if (catalogState() !== 'active') break;
           const task = tasks.find(item => item.key === key);
           if (!task || task.status !== 0) continue;
